@@ -9,20 +9,24 @@ app.use(express.json());
 const GITHUB_OWNER = 'mis86ignat2-ai';
 const GITHUB_REPO = 'exalert-radar-server';
 const FILE_PATH = 'cameras.json';
+const OSM_CACHE_FILE = 'osm_cache.json';
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin123';
 
-let cachedOsmCameras = [];
+let cachedOsmCameras = fs.existsSync(OSM_CACHE_FILE)
+  ? JSON.parse(fs.readFileSync(OSM_CACHE_FILE, 'utf8'))
+  : [];
 let lastOsmFetch = 0;
 
-// Încarcă camerele locale / din GitHub
+// Încarcă camerele tale din GitHub / local
 async function getCustomCameras() {
   if (GITHUB_TOKEN) {
     try {
       const res = await fetch(`https://github.com{GITHUB_OWNER}/${GITHUB_REPO}/contents/${FILE_PATH}`, {
         headers: {
           Authorization: `Bearer ${GITHUB_TOKEN}`,
-          Accept: 'application/vnd.github.v3+json'
+          Accept: 'application/vnd.github.v3+json',
+          'User-Agent': 'exalert-radar-server'
         }
       });
       if (res.ok) {
@@ -55,6 +59,7 @@ async function saveCustomCameras(cameras, sha, commitMessage) {
     headers: {
       Authorization: `Bearer ${GITHUB_TOKEN}`,
       Accept: 'application/vnd.github.v3+json',
+      'User-Agent': 'exalert-radar-server',
       'Content-Type': 'application/json'
     },
     body: JSON.stringify(body)
@@ -66,12 +71,97 @@ async function saveCustomCameras(cameras, sha, commitMessage) {
   }
 }
 
+// Descarcă toate camerele rutiere din România (indiferent dacă au sau nu nume)
+async function fetchAllRomaniaRoadCameras(force = false) {
+  if (!force && Date.now() - lastOsmFetch < 6 * 3600 * 1000 && cachedOsmCameras.length > 0) {
+    return cachedOsmCameras;
+  }
+
+  const overpassQuery = `
+    [out:json][timeout:45];
+    area["ISO3166-1"="RO"][admin_level=2]->.ro;
+    (
+      node["highway"="speed_camera"](area.ro);
+      node["man_made"="surveillance"]["surveillance"="traffic"](area.ro);
+      node["man_made"="surveillance"]["operator"~"CNAIR|CNADNR|Politia|RAR|ISCTR",i](area.ro);
+      node["enforcement"](area.ro);
+      node["highway"="toll_gantry"](area.ro);
+      way["highway"]["man_made"="surveillance"](area.ro);
+    );
+    out center body;
+  `;
+
+  try {
+    const response = await fetch('https://overpass-api.de', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'User-Agent': 'ExAlertRadarServer/1.0'
+      },
+      body: 'data=' + encodeURIComponent(overpassQuery)
+    });
+
+    if (response.ok) {
+      const data = await response.json();
+      const mapped = (data.elements || [])
+        .map(el => {
+          const tags = el.tags || {};
+          const lat = el.lat || (el.center && el.center.lat);
+          const lng = el.lon || (el.center && el.center.lon);
+          if (!lat || !lng) return null;
+
+          const op = (tags.operator || '').toUpperCase();
+          const desc = (tags.description || tags.note || tags.name || '').toUpperCase();
+
+          let type = 'RADAR';
+          if (tags.highway === 'traffic_signals') {
+            type = 'SEMAFOR';
+          } else if (desc.includes('RAR') || desc.includes('ITP') || op.includes('RAR')) {
+            type = 'ITP';
+          } else if (
+            tags.highway === 'toll_gantry' ||
+            tags.man_made === 'surveillance' ||
+            op.includes('CNAIR') ||
+            op.includes('CNADNR') ||
+            desc.includes('ROVINIETA') ||
+            desc.includes('CNAIR')
+          ) {
+            type = 'CNAIR';
+          }
+
+          return {
+            id: `osm_${el.id}`,
+            name: tags.name || tags.ref || (type === 'CNAIR' ? 'Cameră Rutieră / CNAIR' : 'Cameră Radar Rutieră'),
+            type,
+            lat,
+            lng,
+            bearing: tags.direction ? parseInt(tags.direction, 10) || -1 : -1,
+            bidirectional: !tags.direction,
+            source: 'OSM'
+          };
+        })
+        .filter(Boolean);
+
+      if (mapped.length > 0) {
+        cachedOsmCameras = mapped;
+        lastOsmFetch = Date.now();
+        fs.writeFileSync(OSM_CACHE_FILE, JSON.stringify(cachedOsmCameras));
+        console.log(`Sincronizat ${cachedOsmCameras.length} camere rutiere din România.`);
+      }
+    }
+  } catch (e) {
+    console.error('OSM eroare, folosesc cache-ul:', e.message);
+  }
+
+  return cachedOsmCameras;
+}
+
 // Pagina principală -> Panoul de administrare
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
 });
 
-// Lista doar cu camerele tale personalizate (pentru panoul admin)
+// Lista doar cu camerele tale personalizate
 app.get('/api/custom', async (req, res) => {
   const { cameras } = await getCustomCameras();
   res.json(cameras);
@@ -114,55 +204,28 @@ app.delete('/api/custom/:id', async (req, res) => {
   }
 });
 
-// Ruta pentru tableta din mașină (combină camerele tale + OpenStreetMap)
+// Ruta completă: camerele tale + toate camerele rutiere din România
 app.get('/api/alerts', async (req, res) => {
-  const { cameras: customCameras } = await getCustomCameras();
-
-  // Reîmprospătează OpenStreetMap o dată la 6 ore
-  if (Date.now() - lastOsmFetch > 6 * 3600 * 1000 || cachedOsmCameras.length === 0) {
-    try {
-      const overpassQuery = `
-        [out:json][timeout:25];
-        area["ISO3166-1"="RO"][admin_level=2]->.searchArea;
-        (
-          node["highway"="speed_camera"](area.searchArea);
-          node["man_made"="surveillance"]["surveillance"="traffic"](area.searchArea);
-          node["highway"="traffic_signals"]["enforcement"="yes"](area.searchArea);
-        );
-        out body;
-      `;
-      const response = await fetch('https://overpass-api.de', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: 'data=' + encodeURIComponent(overpassQuery)
-      });
-      if (response.ok) {
-        const data = await response.json();
-        cachedOsmCameras = (data.elements || []).map(el => {
-          const tags = el.tags || {};
-          let type = 'RADAR';
-          if (tags.highway === 'traffic_signals') {
-            type = 'SEMAFOR';
-          } else if (tags.man_made === 'surveillance' || (tags.operator && tags.operator.toUpperCase().includes('CNAIR'))) {
-            type = 'CNAIR';
-          }
-          return {
-            id: `osm_${el.id}`,
-            type,
-            lat: el.lat,
-            lng: el.lon,
-            bearing: tags.direction ? parseInt(tags.direction, 10) || -1 : -1,
-            bidirectional: !tags.direction
-          };
-        });
-        lastOsmFetch = Date.now();
-      }
-    } catch (e) {
-      console.error('OSM timeout, folosesc cache-ul:', e.message);
-    }
-  }
-
-  res.json([...customCameras, ...cachedOsmCameras]);
+  const force = req.query.refresh === '1';
+  const [{ cameras: customCameras }, osmCameras] = await Promise.all([
+    getCustomCameras(),
+    fetchAllRomaniaRoadCameras(force)
+  ]);
+  res.json([...customCameras, ...osmCameras]);
 });
 
-app.listen(PORT, () => console.log(`Server activ pe portul ${PORT}`));
+// Descărcare directă fișier JSON cu toate camerele (tale + toată România)
+app.get('/api/download', async (req, res) => {
+  const [{ cameras: customCameras }, osmCameras] = await Promise.all([
+    getCustomCameras(),
+    fetchAllRomaniaRoadCameras(false)
+  ]);
+  res.setHeader('Content-Disposition', 'attachment; filename="toate_camerele_romania.json"');
+  res.setHeader('Content-Type', 'application/json');
+  res.send(JSON.stringify([...customCameras, ...osmCameras], null, 2));
+});
+
+app.listen(PORT, () => {
+  console.log(`Server activ pe portul ${PORT}`);
+  fetchAllRomaniaRoadCameras(true);
+});
