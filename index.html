@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ExAlert Radar - Administrare Camere</title>
+  <link rel="stylesheet" href="https://unpkg.com" />
+  <style>
+    body { font-family: Arial, sans-serif; margin: 0; padding: 15px; background: #121212; color: #fff; }
+    h2 { margin-top: 0; color: #4caf50; }
+    .box { background: #1e1e1e; padding: 15px; border-radius: 8px; margin-bottom: 15px; }
+    input, select, button { padding: 10px; margin: 5px 0; border-radius: 5px; border: 1px solid #333; background: #2c2c2c; color: #fff; width: 100%; box-sizing: border-box; }
+    button { background: #4caf50; border: none; font-weight: bold; cursor: pointer; }
+    button:hover { background: #45a049; }
+    button.del { background: #e53935; width: auto; padding: 6px 12px; }
+    button.edit { background: #1e88e5; width: auto; padding: 6px 12px; margin-right: 5px; }
+    #map { height: 320px; border-radius: 8px; margin-bottom: 15px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { border-bottom: 1px solid #333; padding: 10px; text-align: left; }
+    .badge { padding: 3px 8px; border-radius: 4px; font-size: 12px; font-weight: bold; }
+    .CNAIR { background: #ff9800; color: #000; }
+    .RADAR { background: #e53935; color: #fff; }
+    .ITP { background: #9c27b0; color: #fff; }
+    .MEDIE_START, .MEDIE_END { background: #2196f3; color: #fff; }
+  </style>
+</head>
+<body>
+  <h2>ExAlert Radar — Panou Administrare</h2>
+  <p>Dă click oriunde pe hartă pentru a prelua automat coordonatele (Lat / Lng).</p>
+  <div id="map"></div>
+
+  <div class="box">
+    <h3>Adaugă / Modifică Cameră</h3>
+    <input type="password" id="password" placeholder="Parola Admin (ADMIN_PASSWORD din Render)" />
+    <input type="text" id="id" placeholder="ID unic (ex: radar_galati_1)" />
+    <input type="text" id="name" placeholder="Nume / Locație (ex: Radar DN25 Șendreni)" />
+    <select id="type">
+      <option value="CNAIR">CNAIR (Rovinietă)</option>
+      <option value="RADAR">RADAR (Fix / Mobil)</option>
+      <option value="ITP">ITP (Control RAR / ITP)</option>
+      <option value="MEDIE_START">MEDIE_START (Început Viteză Medie)</option>
+      <option value="MEDIE_END">MEDIE_END (Sfârșit Viteză Medie)</option>
+    </select>
+    <input type="number" step="any" id="lat" placeholder="Latitudine (click pe hartă)" />
+    <input type="number" step="any" id="lng" placeholder="Longitudine (click pe hartă)" />
+    <input type="number" id="bearing" placeholder="Direcție grade 0-360 (lasă gol pentru ambele sensuri)" />
+    <input type="text" id="zone_id" placeholder="ID Zonă (doar pentru viteză medie, ex: tronson_dn1)" />
+    <button onclick="saveCamera()">Salvează Permanent pe Server</button>
+  </div>
+
+  <div class="box">
+    <h3>Camerele Tale Salvate (<span id="count">0</span>)</h3>
+    <table>
+      <thead><tr><th>Nume / ID</th><th>Tip</th><th>Coordonate</th><th>Acțiuni</th></tr></thead>
+      <tbody id="list"></tbody>
+    </table>
+  </div>
+
+  <script src="https://unpkg.com"></script>
+  <script>
+    const map = L.map('map').setView([45.4353, 28.0080], 11);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+    let tempMarker;
+    let markersLayer = L.layerGroup().addTo(map);
+
+    map.on('click', e => {
+      document.getElementById('lat').value = e.latlng.lat.toFixed(5);
+      document.getElementById('lng').value = e.latlng.lng.toFixed(5);
+      if (!document.getElementById('id').value) {
+        document.getElementById('id').value = 'cam_' + Date.now().toString().slice(-5);
+      }
+      if (tempMarker) map.removeLayer(tempMarker);
+      tempMarker = L.marker(e.latlng).addTo(map);
+    });
+
+    async function loadCameras() {
+      const res = await fetch('/api/custom');
+      const cameras = await res.json();
+      document.getElementById('count').innerText = cameras.length;
+      const tbody = document.getElementById('list');
+      tbody.innerHTML = '';
+      markersLayer.clearLayers();
+
+      cameras.forEach(c => {
+        L.marker([c.lat, c.lng]).bindPopup(<b>${c.name || c.id}</b><br>${c.type}).addTo(markersLayer);
+        tbody.innerHTML += `<tr>
+          <td><b>${c.name || c.id}</b><br><small>${c.id}</small></td>
+          <td><span class="badge ${c.type}">${c.type}</span></td>
+          <td>${c.lat}, ${c.lng}</td>
+          <td>
+            <button class="edit" onclick='editCam(${JSON.stringify(c)})'>Editează</button>
+            <button class="del" onclick="deleteCam('${c.id}')">Șterge</button>
+          </td>
+        </tr>`;
+      });
+    }
+
+    function editCam(c) {
+      document.getElementById('id').value = c.id;
+      document.getElementById('name').value = c.name || '';
+      document.getElementById('type').value = c.type;
+      document.getElementById('lat').value = c.lat;
+      document.getElementById('lng').value = c.lng;
+      document.getElementById('bearing').value = c.bidirectional ? '' : (c.bearing || '');
+      document.getElementById('zone_id').value = c.zone_id || '';
+      map.setView([c.lat, c.lng], 15);
+    }
+
+    async function saveCamera() {
+      const password = document.getElementById('password').value;
+      const bearingVal = document.getElementById('bearing').value;
+      const camera = {
+        id: document.getElementById('id').value.trim(),
+        name: document.getElementById('name').value.trim(),
+        type: document.getElementById('type').value,
+        lat: parseFloat(document.getElementById('lat').value),
+        lng: parseFloat(document.getElementById('lng').value),
+        bidirectional: bearingVal === '',
+        bearing: bearingVal === '' ? -1 : parseInt(bearingVal, 10),
+        zone_id: document.getElementById('zone_id').value.trim() || undefined
+      };
+      if (!camera.id || isNaN(camera.lat) || isNaN(camera.lng)) return alert('Completează ID-ul și coordonatele!');
+
+      const res = await fetch('/api/custom', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password, camera })
+      });
+      const data = await res.json();
+      if (data.error) return alert(data.error);
+      alert('Salvat permanent!');
+      loadCameras();
+    }
+
+    async function deleteCam(id) {
+      const password = document.getElementById('password').value;
+      if (!password) return alert('Introdu parola admin sus înainte să ștergi!');
+      if (!confirm('Sigur ștergi camera ' + id + '?')) return;
+      const res = await fetch('/api/custom/' + id, {
+        method: 'DELETE',
+        headers: { 'x-admin-password': password }
+      });
+      const data = await res.json();
+      if (data.error) return alert(data.error);
+      loadCameras();
+    }
+
+    loadCameras();
+  </script>
+</body>
+</html>
