@@ -90,7 +90,7 @@
 
       cameras.forEach(c => {
         if (markersLayer && typeof L !== 'undefined') {
-          L.marker([c.lat, c.lng]).bindPopup(<b>${c.name || c.id}</b><br>${c.type}).addTo(markersLayer);
+          L.marker([c.lat, c.lng]).bindPopup("<b>" + (c.name || c.id) + "</b><br>" + c.type).addTo(markersLayer);
         }
         tbody.innerHTML += `<tr>
           <td><b>${c.name || c.id}</b><br><small>${c.id}</small></td>
