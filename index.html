@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ExAlert Radar - Administrare Camere</title>
-  <link rel="stylesheet" href="https://unpkg.com" />
+ <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
   <style>
     body { font-family: Arial, sans-serif; margin: 0; padding: 15px; background: #121212; color: #fff; }
     h2 { margin-top: 0; color: #4caf50; }
@@ -14,7 +14,7 @@
     button:hover { background: #45a049; }
     button.del { background: #e53935; width: auto; padding: 6px 12px; }
     button.edit { background: #1e88e5; width: auto; padding: 6px 12px; margin-right: 5px; }
-    #map { height: 320px; border-radius: 8px; margin-bottom: 15px; }
+    #map { height: 340px; border-radius: 8px; margin-bottom: 15px; background: #222; }
     table { width: 100%; border-collapse: collapse; font-size: 14px; }
     th, td { border-bottom: 1px solid #333; padding: 10px; text-align: left; }
     .badge { padding: 3px 8px; border-radius: 4px; font-size: 12px; font-weight: bold; }
@@ -56,22 +56,29 @@
     </table>
   </div>
 
-  <script src="https://unpkg.com"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
   <script>
-    const map = L.map('map').setView([45.4353, 28.0080], 11);
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
-    let tempMarker;
-    let markersLayer = L.layerGroup().addTo(map);
+    let map = null;
+    let tempMarker = null;
+    let markersLayer = null;
 
-    map.on('click', e => {
-      document.getElementById('lat').value = e.latlng.lat.toFixed(5);
-      document.getElementById('lng').value = e.latlng.lng.toFixed(5);
-      if (!document.getElementById('id').value) {
-        document.getElementById('id').value = 'cam_' + Date.now().toString().slice(-5);
+    try {
+      if (typeof L !== 'undefined') {
+        map = L.map('map').setView([45.4353, 28.0080], 11);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+        markersLayer = L.layerGroup().addTo(map);
+
+        map.on('click', e => {
+          document.getElementById('lat').value = e.latlng.lat.toFixed(5);
+          document.getElementById('lng').value = e.latlng.lng.toFixed(5);
+          if (!document.getElementById('id').value) {
+            document.getElementById('id').value = 'cam_' + Date.now().toString().slice(-5);
+          }
+          if (tempMarker) map.removeLayer(tempMarker);
+          tempMarker = L.marker(e.latlng).addTo(map);
+        });
       }
-      if (tempMarker) map.removeLayer(tempMarker);
-      tempMarker = L.marker(e.latlng).addTo(map);
-    });
+    } catch (e) { console.error('Eroare harta:', e); }
 
     async function loadCameras() {
       const res = await fetch('/api/custom');
@@ -79,10 +86,12 @@
       document.getElementById('count').innerText = cameras.length;
       const tbody = document.getElementById('list');
       tbody.innerHTML = '';
-      markersLayer.clearLayers();
+      if (markersLayer) markersLayer.clearLayers();
 
       cameras.forEach(c => {
-        L.marker([c.lat, c.lng]).bindPopup(<b>${c.name || c.id}</b><br>${c.type}).addTo(markersLayer);
+        if (markersLayer && typeof L !== 'undefined') {
+          L.marker([c.lat, c.lng]).bindPopup(<b>${c.name || c.id}</b><br>${c.type}).addTo(markersLayer);
+        }
         tbody.innerHTML += `<tr>
           <td><b>${c.name || c.id}</b><br><small>${c.id}</small></td>
           <td><span class="badge ${c.type}">${c.type}</span></td>
@@ -103,7 +112,7 @@
       document.getElementById('lng').value = c.lng;
       document.getElementById('bearing').value = c.bidirectional ? '' : (c.bearing || '');
       document.getElementById('zone_id').value = c.zone_id || '';
-      map.setView([c.lat, c.lng], 15);
+      if (map) map.setView([c.lat, c.lng], 15);
     }
 
     async function saveCamera() {
