@@ -1,0 +1,38 @@
+[
+  {
+    "id": "cnair_sendreni_gl",
+    "name": "CNAIR Șendreni (GL)",
+    "type": "CNAIR",
+    "lat": 45.4116,
+    "lng": 27.9255,
+    "bidirectional": true
+  },
+  {
+    "id": "cnair_vanatori_gl",
+    "name": "CNAIR Vânători (GL)",
+    "type": "CNAIR",
+    "lat": 45.5180,
+    "lng": 28.0195,
+    "bidirectional": true
+  },
+  {
+    "id": "medie_dn1_start",
+    "name": "Viteză Medie DN1 Start",
+    "type": "MEDIE_START",
+    "zone_id": "tronson_dn1_1",
+    "lat": 44.6512,
+    "lng": 26.0715,
+    "bearing": 350,
+    "bidirectional": false
+  },
+  {
+    "id": "medie_dn1_end",
+    "name": "Viteză Medie DN1 Final",
+    "type": "MEDIE_END",
+    "zone_id": "tronson_dn1_1",
+    "lat": 44.7120,
+    "lng": 26.0650,
+    "bearing": 350,
+    "bidirectional": false
+  }
+]
